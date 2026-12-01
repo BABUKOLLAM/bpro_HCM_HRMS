@@ -110,7 +110,7 @@ Nothing runs automatically — schedule `backup_db.sh` via cron. See
 ## Test suites
 
 Every module carries its own `tests/` (Odoo `TransactionCase` /
-`HttpCase`) — 188 tests, plus 16 in `bpro_report_kit` — except `bpro_hrms_portal` and `bpro_theme_switcher`,
+`HttpCase`) — 207 tests in total, 24 of them in `bpro_report_kit` — except `bpro_hrms_portal` and `bpro_theme_switcher`,
 which are primarily JS/UI (Owl components, systray behavior) that a
 server-side TransactionCase can't exercise anyway; both were verified
 by driving a real browser against a local instance instead. This runs
