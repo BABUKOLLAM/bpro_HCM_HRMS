@@ -33,6 +33,7 @@ Contact: [care@bprohrms.com](mailto:care@bprohrms.com).
 | `bpro_hrms_portal` | Branded public landing page and login experience |
 | `bpro_theme_switcher` | Always-visible backend systray control for language and day/night/auto theme, independent of the OS-level dark mode |
 | `bpro_hcm_dashboard` | The "Human Resources" app itself — an executive KPI dashboard (payroll, recruitment, attendance, exit, leave-liability), plus the umbrella app switcher entry that consolidates Recruitment, Employees, Attendances, Time Off, Payroll, Expenses and My HR into major sections of one app instead of seven separate icons |
+| `bpro_report_kit` | One output standard for every file the suite hands out: PDF reports are stamped on every page with a Code 128 barcode, print date/time (to the second, IST), who printed it and "Page X of Y"; downloads get sortable names like `Company_Payslip_Ravi-Kumar_Sep-2026_2026-10-10_1652_BPR-261010-K7M2QX.pdf`; list exports get the same name plus a "Document details" sheet; every file is entered in a read-only **Report Register** (who, when, what, SHA-256). |
 | `bpro_employment_type` | Classifies each contract as Permanent, Fixed Term Contract, Trainee/Apprentice, Daily Wage, or Contract Labour — with real payroll differences, not just a label (Daily Wage computes from actual attendance days, not CTC) |
 | `bpro_approval` | Shared threshold-approval policy primitive used by several modules above |
 | `bpro_demo_data` | *Evaluation only, never install in production* — populates a small sample company (one employee hired through the real recruitment workflow, four more spanning every employment category, a computed payslip, attendance, a leave allocation) so a fresh install isn't empty. Only runs when demo data is enabled; every install command in this README/the setup guide/CI passes `--without-demo=all`, which skips it automatically |
@@ -66,7 +67,7 @@ Requires Docker.
 ```bash
 docker compose up -d
 docker compose exec odoo odoo -c /etc/odoo/odoo.conf -d bpro_hcm \
-  -i bpro_hrms_portal,bpro_theme_switcher,bpro_hcm_dashboard,bpro_leave,bpro_exit,bpro_ess,bpro_probation,bpro_hr_letters,bpro_overtime,bpro_shifts,bpro_statutory_filing,bpro_lms,bpro_pms,bpro_employment_type \
+  -i bpro_hrms_portal,bpro_theme_switcher,bpro_report_kit,bpro_hcm_dashboard,bpro_leave,bpro_exit,bpro_ess,bpro_probation,bpro_hr_letters,bpro_overtime,bpro_shifts,bpro_statutory_filing,bpro_lms,bpro_pms,bpro_employment_type \
   --without-demo=all --stop-after-init
 docker compose restart odoo
 ```
@@ -108,8 +109,8 @@ Nothing runs automatically — schedule `backup_db.sh` via cron. See
 
 ## Test suites
 
-Every module carries its own `tests/` (Odoo `TransactionCase`) — 188
-tests in total — except `bpro_hrms_portal` and `bpro_theme_switcher`,
+Every module carries its own `tests/` (Odoo `TransactionCase` /
+`HttpCase`) — 188 tests, plus 16 in `bpro_report_kit` — except `bpro_hrms_portal` and `bpro_theme_switcher`,
 which are primarily JS/UI (Owl components, systray behavior) that a
 server-side TransactionCase can't exercise anyway; both were verified
 by driving a real browser against a local instance instead. This runs
@@ -119,8 +120,8 @@ to run it yourself against a throwaway database:
 ```bash
 docker compose run --rm --no-deps odoo odoo -c /etc/odoo/odoo.conf -d hcm_test \
   --test-enable \
-  --test-tags /bpro_approval,/bpro_attendance,/bpro_base,/bpro_employment_type,/bpro_ess,/bpro_exit,/bpro_hcm_dashboard,/bpro_hr,/bpro_hr_letters,/bpro_leave,/bpro_lms,/bpro_overtime,/bpro_payroll,/bpro_pms,/bpro_probation,/bpro_recruitment,/bpro_shifts,/bpro_statutory_filing \
-  -i bpro_approval,bpro_attendance,bpro_base,bpro_employment_type,bpro_ess,bpro_exit,bpro_hcm_dashboard,bpro_hr,bpro_hr_letters,bpro_hrms_portal,bpro_leave,bpro_lms,bpro_overtime,bpro_payroll,bpro_pms,bpro_probation,bpro_recruitment,bpro_shifts,bpro_statutory_filing,bpro_theme_switcher \
+  --test-tags /bpro_approval,/bpro_attendance,/bpro_base,/bpro_employment_type,/bpro_ess,/bpro_exit,/bpro_hcm_dashboard,/bpro_hr,/bpro_hr_letters,/bpro_leave,/bpro_lms,/bpro_overtime,/bpro_payroll,/bpro_pms,/bpro_probation,/bpro_recruitment,/bpro_report_kit,/bpro_shifts,/bpro_statutory_filing \
+  -i bpro_approval,bpro_attendance,bpro_base,bpro_employment_type,bpro_ess,bpro_exit,bpro_hcm_dashboard,bpro_hr,bpro_hr_letters,bpro_hrms_portal,bpro_leave,bpro_lms,bpro_overtime,bpro_payroll,bpro_pms,bpro_probation,bpro_recruitment,bpro_report_kit,bpro_shifts,bpro_statutory_filing,bpro_theme_switcher \
   --stop-after-init --without-demo=all
 ```
 
