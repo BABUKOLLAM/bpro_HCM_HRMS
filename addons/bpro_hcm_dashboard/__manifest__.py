@@ -28,13 +28,22 @@ unless the company sets its own fiscal year end). Flow figures
 flagged, approved overtime) add up From..To; stock figures (headcount,
 pending payslips, vacancies, backlogs, attrition, EL liability) are as
 of To. "As of" is kept as the To date for compatibility.
+
+Eight of the blocks can be downloaded as a branded PDF or Excel file
+listing the exact records behind the number, for the period on screen.
+Figure and file are built from one definition of the block, so they
+cannot disagree. Each download carries a reference, barcode and print
+details, and is entered in the Report Register, via bpro_report_kit.
 """,
-    "version": "18.0.1.1.1",
+    "version": "18.0.1.2.0",
     "category": "Human Resources",
     "author": "Dr. Babu & bpro Technologies",
     "website": "https://www.bpropms.com",
     "license": "LGPL-3",
-    "depends": ["bpro_payroll", "bpro_recruitment", "bpro_attendance", "bpro_leave", "bpro_exit"],
+    "depends": [
+        "bpro_payroll", "bpro_recruitment", "bpro_attendance", "bpro_leave",
+        "bpro_exit", "bpro_report_kit",
+    ],
     "data": [
         "security/ir.model.access.csv",
         "views/bpro_hcm_dashboard_views.xml",
