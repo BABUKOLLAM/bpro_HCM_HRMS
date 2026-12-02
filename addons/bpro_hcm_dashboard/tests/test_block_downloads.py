@@ -239,6 +239,18 @@ class TestBlockRendering(TransactionCase):
         with self.assertRaises(UserError):
             dashboard.render_block("el_liability", "pdf", self.today, self.first - timedelta(days=1))
 
+    def test_a_user_outside_hr_is_refused(self):
+        """What the route's 403 rests on. Checked here rather than over
+        HTTP so it needs no password fixture."""
+        from odoo.exceptions import AccessError
+        outsider = self.env["res.users"].create({
+            "name": "Block Outsider", "login": "block-outsider@test.example",
+            "email": "block-outsider@test.example",
+            "groups_id": [(6, 0, [self.env.ref("base.group_user").id])]})
+        with self.assertRaises(AccessError):
+            self.env["bpro.hcm.dashboard"].with_user(outsider).render_block(
+                "el_liability", "xlsx", self.first, self.today)
+
     def test_no_dates_defaults_to_this_month_to_date(self):
         name, content, _mime = self.env["bpro.hcm.dashboard"].render_block(
             "el_liability", "xlsx")
@@ -250,6 +262,16 @@ class TestBlockRendering(TransactionCase):
 class TestBlockRoute(HttpCase):
     """The card's buttons go through a URL, so the URL is what is tested:
     the dates it is given, and what it refuses."""
+
+    def setUp(self):
+        super().setUp()
+        # These blocks are HR's, and the route authorises before it decides
+        # whether a block exists - so even the 404 and 400 cases need a user
+        # who is allowed in. `admin` carries no bpro group out of the box, so
+        # it is granted here; widening the module's own ACL to admit admin
+        # would be changing the product to suit the test.
+        self.env.ref("base.user_admin").sudo().write({
+            "groups_id": [(4, self.env.ref("bpro_base.group_client_hr").id)]})
 
     def test_the_route_serves_a_named_file_for_the_period_asked_for(self):
         self.authenticate("admin", "admin")
