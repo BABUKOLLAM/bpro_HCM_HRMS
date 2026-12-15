@@ -1,6 +1,6 @@
 # bpro HCM | HRMS
 
-[![Test suite](https://github.com/BABUKOLLAM/bpro-hrms-hcm/actions/workflows/tests.yml/badge.svg)](https://github.com/BABUKOLLAM/bpro-hrms-hcm/actions/workflows/tests.yml)
+[![Test suite](https://github.com/BABUKOLLAM/bpro_HCM_HRMS/actions/workflows/tests.yml/badge.svg)](https://github.com/BABUKOLLAM/bpro_HCM_HRMS/actions/workflows/tests.yml)
 [![License: LGPL-3.0](https://img.shields.io/badge/License-LGPL--3.0-blue.svg)](LICENSE)
 
 A complete, India-ready Human Capital Management suite built on Odoo 18
