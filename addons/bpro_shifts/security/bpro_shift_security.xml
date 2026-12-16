@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<odoo>
+    <!-- bpro.shift.assignment had no ir.rule: client HR (full CRUD) and
+         HODs (read) could see every client company's shift assignments.
+         Scoped through the employee's company; the daily cron runs as
+         superuser and is unaffected. -->
+    <record id="rule_shift_assignment_hr_own_company" model="ir.rule">
+        <field name="name">bpro Shift Assignment: HR / HOD Own Company</field>
+        <field name="model_id" ref="model_bpro_shift_assignment"/>
+        <field name="groups" eval="[(4, ref('bpro_base.group_client_hr')), (4, ref('bpro_base.group_hod'))]"/>
+        <field name="domain_force">[('employee_id.company_id', 'in', company_ids)]</field>
+    </record>
+
+    <record id="rule_shift_assignment_super_admin_all" model="ir.rule">
+        <field name="name">bpro Shift Assignment: Super Admin All</field>
+        <field name="model_id" ref="model_bpro_shift_assignment"/>
+        <field name="groups" eval="[(4, ref('bpro_base.group_super_admin'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+</odoo>
