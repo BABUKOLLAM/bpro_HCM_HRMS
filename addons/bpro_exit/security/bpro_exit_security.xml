@@ -29,9 +29,16 @@
     </record>
 
     <record id="rule_exit_clearance_line_hr_all" model="ir.rule">
-        <field name="name">bpro Exit Clearance Line: HR Unrestricted</field>
+        <field name="name">bpro Exit Clearance Line: HR Own Company</field>
         <field name="model_id" ref="model_bpro_exit_clearance_line"/>
         <field name="groups" eval="[(4, ref('bpro_base.group_client_hr'))]"/>
+        <field name="domain_force">[('exit_id.company_id', 'in', company_ids)]</field>
+    </record>
+
+    <record id="rule_exit_clearance_line_super_admin_all" model="ir.rule">
+        <field name="name">bpro Exit Clearance Line: Super Admin All</field>
+        <field name="model_id" ref="model_bpro_exit_clearance_line"/>
+        <field name="groups" eval="[(4, ref('bpro_base.group_super_admin'))]"/>
         <field name="domain_force">[(1, '=', 1)]</field>
     </record>
 </odoo>

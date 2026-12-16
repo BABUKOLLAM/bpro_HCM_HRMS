@@ -21,7 +21,7 @@ Letters are numbered (ir.sequence, LTR00001) since certificates get
 cited back to the company - "as per your letter LTR00042" must be
 resolvable.
 """,
-    "version": "18.0.1.0.2",
+    "version": "18.0.1.0.3",
     "category": "Human Resources",
     "author": "Team bpro",
     "website": "https://bpropms.com",
@@ -29,6 +29,7 @@ resolvable.
     "depends": ["bpro_hr", "bpro_payroll", "bpro_exit"],
     "data": [
         "security/ir.model.access.csv",
+        "security/bpro_hr_letter_security.xml",
         "data/bpro_hr_letter_sequence.xml",
         "views/report_hr_letter.xml",
         "views/bpro_hr_letter_views.xml",

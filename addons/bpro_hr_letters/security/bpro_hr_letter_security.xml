@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<odoo>
+    <!-- bpro.hr.letter had no ir.rule, so access was gated only by
+         ir.model.access.csv (group_client_hr, full CRUD), which is not
+         company-scoped: a client company's HR could read, edit and delete
+         every other client company's letters, each carrying the
+         employee's CTC, designation and service dates. Same three-tier
+         pattern as bpro_base/security/bpro_security.xml. -->
+    <record id="rule_hr_letter_hr_own_company" model="ir.rule">
+        <field name="name">bpro HR Letter: HR Own Company</field>
+        <field name="model_id" ref="model_bpro_hr_letter"/>
+        <field name="groups" eval="[(4, ref('bpro_base.group_client_hr'))]"/>
+        <field name="domain_force">[('company_id', 'in', company_ids)]</field>
+    </record>
+
+    <record id="rule_hr_letter_super_admin_all" model="ir.rule">
+        <field name="name">bpro HR Letter: Super Admin All</field>
+        <field name="model_id" ref="model_bpro_hr_letter"/>
+        <field name="groups" eval="[(4, ref('bpro_base.group_super_admin'))]"/>
+        <field name="domain_force">[(1, '=', 1)]</field>
+    </record>
+</odoo>
