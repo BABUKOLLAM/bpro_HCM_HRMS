@@ -1,7 +1,9 @@
+import base64
+import binascii
 from datetime import timedelta
 
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import UserError, ValidationError
 
 from . import date_range as dr
 
@@ -28,6 +30,26 @@ STOCK_KPIS = (
     "attrition_rate_pct",
     "el_liability",
 )
+
+# The blocks a user can download: KPI key -> (title shown on the card and
+# printed on the file, builder method). Only figures whose underlying
+# records can be listed meaningfully are here - an hours total or a
+# headcount is a count of the roster, not a list anyone wants as a file.
+BLOCKS = {
+    "payroll_mtd_gross": ("Payroll - Gross Payout", "_block_payroll_gross"),
+    "payroll_pending_confirmation": ("Payroll - Payslips Pending Confirmation", "_block_payroll_pending"),
+    "recruitment_open_vacancies": ("Recruitment - Open Vacancies", "_block_open_vacancies"),
+    "recruitment_overdue_joining_reports": ("Recruitment - Overdue Joining Reports", "_block_overdue_joining"),
+    "attendance_pending_exceptions": ("Attendance - Pending Absence Reviews", "_block_pending_exceptions"),
+    "exit_open_requests": ("Separation - Open Exit Requests", "_block_open_exits"),
+    "attrition_rate_pct": ("Separation - Attrition (Trailing 12M)", "_block_attrition"),
+    "el_liability": ("Leave - EL Encashment Liability", "_block_el_liability"),
+}
+
+MIME = {
+    "pdf": "application/pdf",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
 
 
 def _default_to(model):
@@ -258,13 +280,8 @@ class BproHcmDashboard(models.TransientModel):
         # ---------------- flows ----------------
         data["payroll_mtd_gross"] = 0.0
         if can_payroll:
-            gross = self.env["hr.payslip.line"]._read_group([
-                ("slip_id.company_id", "=", company.id),
-                ("slip_id.state", "=", "done"),
-                ("slip_id.date_from", ">=", date_from),
-                ("slip_id.date_from", "<=", date_to),
-                ("code", "=", "GROSS"),
-            ], [], ["total:sum"])
+            gross = self.env["hr.payslip.line"]._read_group(
+                self._dom_gross_lines(company, date_from, date_to), [], ["total:sum"])
             data["payroll_mtd_gross"] = gross[0][0] or 0.0
 
         first_contract = self._first_contract_dates(company) if can_contracts else {}
@@ -329,51 +346,27 @@ class BproHcmDashboard(models.TransientModel):
         headcount = self._headcount_as_of(company, date_to, first_contract)
         data["headcount"] = headcount
 
-        data["payroll_pending_confirmation"] = self.env["hr.payslip"].search_count([
-            ("company_id", "=", company.id),
-            ("state", "in", ("draft", "verify")),
-            ("date_from", "<=", date_to),
-        ]) if can_payroll else 0
+        data["payroll_pending_confirmation"] = self.env["hr.payslip"].search_count(
+            self._dom_payroll_pending(company, date_to)) if can_payroll else 0
 
-        approved_requests = self.env["bpro.vacancy.request"].search([
-            ("company_id", "=", company.id), ("state", "=", "approved"),
-            "|", ("approved_date", "=", False), ("approved_date", "<=", date_to),
-        ])
         data["recruitment_open_vacancies"] = len(
-            approved_requests.filtered(
-                lambda r: r.job_id.no_of_hired_employee < r.job_id.no_of_recruitment
-            )
-        )
+            self._records_open_vacancies(company, date_to))
 
         data["recruitment_overdue_joining_reports"] = self.env[
             "bpro.joining.report"
-        ].search_count([
-            ("employee_id.company_id", "=", company.id),
-            ("state", "=", "pending"),
-            ("sla_deadline", "<", date_to),
-        ])
+        ].search_count(self._dom_overdue_joining(company, date_to))
 
         data["attendance_pending_exceptions"] = self.env[
             "bpro.attendance.exception"
-        ].search_count([
-            ("employee_id.company_id", "=", company.id), ("state", "=", "pending"),
-            ("date", "<=", date_to),
-        ])
+        ].search_count(self._dom_pending_exceptions(company, date_to))
 
-        data["exit_open_requests"] = self.env["bpro.exit.request"].search_count([
-            ("company_id", "=", company.id),
-            ("state", "in", ("submitted", "accepted", "settled")),
-            ("resignation_date", "<=", date_to),
-        ])
+        data["exit_open_requests"] = self.env["bpro.exit.request"].search_count(
+            self._dom_open_exits(company, date_to))
 
         # Trailing 12 months ending To - a fixed-window rate, deliberately
         # not the From..To range (a 1-day range would make it meaningless).
-        exits_12m = self.env["bpro.exit.request"].search_count([
-            ("company_id", "=", company.id),
-            ("state", "=", "closed"),
-            ("last_working_day", ">", date_to - timedelta(days=365)),
-            ("last_working_day", "<=", date_to),
-        ])
+        exits_12m = self.env["bpro.exit.request"].search_count(
+            self._dom_closed_exits_12m(company, date_to))
         data["attrition_rate_pct"] = (
             exits_12m / headcount * 100.0 if headcount else 0.0
         )
@@ -381,42 +374,363 @@ class BproHcmDashboard(models.TransientModel):
         # EL balance as of To: allocations starting and leave taken on or
         # before To. Rate uses the current open contract (as bpro_exit's
         # F&F does on the settlement day).
+        # Per-employee rows, summed here. The downloadable block prints
+        # the same rows, so the file and this figure cannot disagree.
         el_liability = 0.0
-        el_type = self.env.ref("bpro_leave.leave_type_earned", raise_if_not_found=False)
-        if el_type and can_contracts and can_leave:
-            balance = {}
-            for employee, days in self.env["hr.leave.allocation"]._read_group([
-                ("employee_id.company_id", "=", company.id),
-                ("holiday_status_id", "=", el_type.id),
-                ("state", "=", "validate"),
-                ("date_from", "<=", date_to),
-            ], ["employee_id"], ["number_of_days:sum"]):
-                balance[employee.id] = balance.get(employee.id, 0.0) + (days or 0.0)
-            for employee, days in self.env["hr.leave"]._read_group([
-                ("employee_id.company_id", "=", company.id),
-                ("holiday_status_id", "=", el_type.id),
-                ("state", "=", "validate"),
-                ("request_date_from", "<=", date_to),
-            ], ["employee_id"], ["number_of_days:sum"]):
-                balance[employee.id] = balance.get(employee.id, 0.0) - (days or 0.0)
-            positive = [emp_id for emp_id, days in balance.items() if days > 0]
-            # One query for all open contracts; first in hr.contract's
-            # own order per employee, as the old per-employee search(limit=1).
-            contract_by_employee = {}
-            for contract in self.env["hr.contract"].search([
-                ("employee_id", "in", positive), ("state", "=", "open"),
-            ]):
-                contract_by_employee.setdefault(contract.employee_id.id, contract)
-            for emp_id in positive:
-                contract = contract_by_employee.get(emp_id)
-                if contract:
-                    monthly_basic = (
-                        contract.ctc_annual / 12.0 * (contract.basic_percent / 100.0)
-                    )
-                    el_liability += balance[emp_id] * monthly_basic / 26.0
+        if can_contracts and can_leave:
+            el_liability = sum(
+                liability for _emp, _bal, _basic, liability
+                in self._el_liability_rows(company, date_to)
+            )
         data["el_liability"] = el_liability
 
         data["access_note"] = (
             "Not visible with your access: %s" % ", ".join(hidden) if hidden else False
         )
         return data
+
+    # ------------------------------------------------------------------
+    # Downloadable blocks.
+    #
+    # Each figure above and the file a user downloads for it are built
+    # from ONE definition - the domain helpers below. The KPI counts or
+    # sums over the domain; the block lists the records the same domain
+    # selects. That is why the number on the card and the rows in the
+    # file cannot drift apart, and the tests assert exactly that.
+    #
+    # Flow blocks (FLOW_KPIS) cover From..To. Stock blocks (STOCK_KPIS)
+    # are a snapshot as of To, and ignore From.
+    # ------------------------------------------------------------------
+    @api.model
+    def _dom_gross_lines(self, company, date_from, date_to):
+        return [
+            ("slip_id.company_id", "=", company.id),
+            ("slip_id.state", "=", "done"),
+            ("slip_id.date_from", ">=", date_from),
+            ("slip_id.date_from", "<=", date_to),
+            ("code", "=", "GROSS"),
+        ]
+
+    @api.model
+    def _dom_gross_slips(self, company, date_from, date_to):
+        """The slips behind _dom_gross_lines - same selection, one level up."""
+        return [
+            ("company_id", "=", company.id),
+            ("state", "=", "done"),
+            ("date_from", ">=", date_from),
+            ("date_from", "<=", date_to),
+        ]
+
+    @api.model
+    def _dom_payroll_pending(self, company, date_to):
+        return [
+            ("company_id", "=", company.id),
+            ("state", "in", ("draft", "verify")),
+            ("date_from", "<=", date_to),
+        ]
+
+    @api.model
+    def _dom_overdue_joining(self, company, date_to):
+        return [
+            ("employee_id.company_id", "=", company.id),
+            ("state", "=", "pending"),
+            ("sla_deadline", "<", date_to),
+        ]
+
+    @api.model
+    def _dom_pending_exceptions(self, company, date_to):
+        return [
+            ("employee_id.company_id", "=", company.id), ("state", "=", "pending"),
+            ("date", "<=", date_to),
+        ]
+
+    @api.model
+    def _dom_open_exits(self, company, date_to):
+        return [
+            ("company_id", "=", company.id),
+            ("state", "in", ("submitted", "accepted", "settled")),
+            ("resignation_date", "<=", date_to),
+        ]
+
+    @api.model
+    def _dom_closed_exits_12m(self, company, date_to):
+        return [
+            ("company_id", "=", company.id),
+            ("state", "=", "closed"),
+            ("last_working_day", ">", date_to - timedelta(days=365)),
+            ("last_working_day", "<=", date_to),
+        ]
+
+    @api.model
+    def _records_open_vacancies(self, company, date_to):
+        """Approved requests whose job still has seats unfilled.
+
+        Not expressible as a domain: the test compares two computed
+        fields on the job, so it is a filtered() in both the KPI and
+        the block rather than being written out twice.
+        """
+        approved = self.env["bpro.vacancy.request"].search([
+            ("company_id", "=", company.id), ("state", "=", "approved"),
+            "|", ("approved_date", "=", False), ("approved_date", "<=", date_to),
+        ])
+        return approved.filtered(
+            lambda r: r.job_id.no_of_hired_employee < r.job_id.no_of_recruitment
+        )
+
+    @api.model
+    def _el_liability_rows(self, company, date_to):
+        """-> [(employee, balance_days, monthly_basic, liability)] as of To.
+
+        Balance is validated allocations less validated leave up to To;
+        the rate is the employee's open contract, the same basis
+        bpro_exit's F&F settlement uses, so the two cannot disagree.
+        """
+        el_type = self.env.ref("bpro_leave.leave_type_earned", raise_if_not_found=False)
+        if not el_type:
+            return []
+        balance = {}
+        for employee, days in self.env["hr.leave.allocation"]._read_group([
+            ("employee_id.company_id", "=", company.id),
+            ("holiday_status_id", "=", el_type.id),
+            ("state", "=", "validate"),
+            ("date_from", "<=", date_to),
+        ], ["employee_id"], ["number_of_days:sum"]):
+            balance[employee.id] = balance.get(employee.id, 0.0) + (days or 0.0)
+        for employee, days in self.env["hr.leave"]._read_group([
+            ("employee_id.company_id", "=", company.id),
+            ("holiday_status_id", "=", el_type.id),
+            ("state", "=", "validate"),
+            ("request_date_from", "<=", date_to),
+        ], ["employee_id"], ["number_of_days:sum"]):
+            balance[employee.id] = balance.get(employee.id, 0.0) - (days or 0.0)
+        positive = [emp_id for emp_id, days in balance.items() if days > 0]
+        # One query for all open contracts; first in hr.contract's
+        # own order per employee, as the old per-employee search(limit=1).
+        contract_by_employee = {}
+        for contract in self.env["hr.contract"].search([
+            ("employee_id", "in", positive), ("state", "=", "open"),
+        ]):
+            contract_by_employee.setdefault(contract.employee_id.id, contract)
+        rows = []
+        for emp_id in positive:
+            contract = contract_by_employee.get(emp_id)
+            if not contract:
+                continue
+            monthly_basic = contract.ctc_annual / 12.0 * (contract.basic_percent / 100.0)
+            rows.append((
+                contract.employee_id, balance[emp_id], monthly_basic,
+                balance[emp_id] * monthly_basic / 26.0,
+            ))
+        return rows
+
+    # ---------------------- row formatting ----------------------
+    @api.model
+    def _dept(self, employee):
+        return employee.department_id.name or ""
+
+    @api.model
+    def _label(self, record, field_name):
+        """The selection's shown label, not its stored key."""
+        selection = record._fields[field_name]._description_selection(record.env)
+        return dict(selection).get(record[field_name], record[field_name] or "")
+
+    @api.model
+    def _gross_of(self, slip):
+        return sum(slip.line_ids.filtered(lambda l: l.code == "GROSS").mapped("total"))
+
+    # ---------------------- the eight blocks ----------------------
+    @api.model
+    def _block_payroll_gross(self, company, date_from, date_to):
+        slips = self.env["hr.payslip"].search(
+            self._dom_gross_slips(company, date_from, date_to), order="date_from, id")
+        # Total taken from the LINE domain the KPI itself sums, so the
+        # file's total is the card's figure by construction.
+        total = self.env["hr.payslip.line"]._read_group(
+            self._dom_gross_lines(company, date_from, date_to), [], ["total:sum"],
+        )[0][0] or 0.0
+        return {
+            "columns": [("emp", "Employee", "text"), ("dept", "Department", "text"),
+                        ("ref", "Payslip", "text"), ("pfrom", "Period from", "date"),
+                        ("pto", "Period to", "date"), ("gross", "Gross", "money")],
+            "rows": [[s.employee_id.name, self._dept(s.employee_id), s.number or s.name or "",
+                      s.date_from, s.date_to, self._gross_of(s)] for s in slips],
+            "totals": {"gross": total} if slips else None,
+            "parameters": [("Basis", "Confirmed payslips for pay periods starting inside the range")],
+        }
+
+    @api.model
+    def _block_payroll_pending(self, company, date_from, date_to):
+        slips = self.env["hr.payslip"].search(
+            self._dom_payroll_pending(company, date_to), order="date_from, id")
+        return {
+            "columns": [("emp", "Employee", "text"), ("dept", "Department", "text"),
+                        ("ref", "Payslip", "text"), ("pfrom", "Period from", "date"),
+                        ("pto", "Period to", "date"), ("state", "Status", "text")],
+            "rows": [[s.employee_id.name, self._dept(s.employee_id), s.number or s.name or "",
+                      s.date_from, s.date_to, self._label(s, "state")] for s in slips],
+            "parameters": [("Basis", "Payslips still in draft or waiting, for periods starting on or before To")],
+        }
+
+    @api.model
+    def _block_open_vacancies(self, company, date_from, date_to):
+        requests = self._records_open_vacancies(company, date_to)
+        return {
+            # The request carries its own job title and department; the
+            # seat counts come from the job, because that is what the
+            # figure on the card compares.
+            "columns": [("job", "Position", "text"), ("dept", "Department", "text"),
+                        ("appr", "Approved on", "date"), ("want", "Seats", "int"),
+                        ("hired", "Filled", "int"), ("left", "Still open", "int")],
+            "rows": [[r.job_title or r.job_id.name or "",
+                      (r.department_id.name or r.job_id.department_id.name or ""),
+                      r.approved_date, r.job_id.no_of_recruitment,
+                      r.job_id.no_of_hired_employee,
+                      r.job_id.no_of_recruitment - r.job_id.no_of_hired_employee]
+                     for r in requests],
+            "parameters": [("Basis", "Approved vacancy requests whose position still has unfilled seats")],
+        }
+
+    @api.model
+    def _block_overdue_joining(self, company, date_from, date_to):
+        reports = self.env["bpro.joining.report"].search(
+            self._dom_overdue_joining(company, date_to), order="sla_deadline, id")
+        return {
+            "columns": [("emp", "Employee", "text"), ("dept", "Department", "text"),
+                        ("exp", "Expected joining", "date"), ("sla", "SLA deadline", "date"),
+                        ("late", "Days overdue", "int")],
+            "rows": [[r.employee_id.name, self._dept(r.employee_id),
+                      r.expected_joining_date, r.sla_deadline,
+                      (date_to - r.sla_deadline).days if r.sla_deadline else 0]
+                     for r in reports],
+            "parameters": [("Basis", "Pending joining reports past their SLA deadline")],
+        }
+
+    @api.model
+    def _block_pending_exceptions(self, company, date_from, date_to):
+        excs = self.env["bpro.attendance.exception"].search(
+            self._dom_pending_exceptions(company, date_to), order="date, id")
+        return {
+            "columns": [("emp", "Employee", "text"), ("dept", "Department", "text"),
+                        ("date", "Date", "date"), ("age", "Days pending", "int"),
+                        ("note", "Note", "text")],
+            "rows": [[e.employee_id.name, self._dept(e.employee_id), e.date,
+                      max((date_to - e.date).days, 0) if e.date else 0, e.note or ""]
+                     for e in excs],
+            "parameters": [("Basis", "Absence exceptions awaiting HR review")],
+        }
+
+    @api.model
+    def _block_open_exits(self, company, date_from, date_to):
+        exits = self.env["bpro.exit.request"].search(
+            self._dom_open_exits(company, date_to), order="resignation_date, id")
+        return {
+            "columns": [("emp", "Employee", "text"), ("dept", "Department", "text"),
+                        ("res", "Resignation date", "date"), ("acc", "Accepted on", "date"),
+                        ("lwd", "Last working day", "date"), ("notice", "Notice days", "int"),
+                        ("state", "Status", "text")],
+            "rows": [[x.employee_id.name, self._dept(x.employee_id), x.resignation_date,
+                      x.accepted_date, x.last_working_day, x.notice_days,
+                      self._label(x, "state")] for x in exits],
+            "parameters": [("Basis", "Exit requests submitted, accepted or settled but not yet closed")],
+        }
+
+    @api.model
+    def _block_attrition(self, company, date_from, date_to):
+        exits = self.env["bpro.exit.request"].search(
+            self._dom_closed_exits_12m(company, date_to), order="last_working_day, id")
+        headcount = self._headcount_as_of(company, date_to)
+        rate = len(exits) / headcount * 100.0 if headcount else 0.0
+        return {
+            "columns": [("emp", "Employee", "text"), ("dept", "Department", "text"),
+                        ("res", "Resignation date", "date"), ("lwd", "Last working day", "date"),
+                        ("reason", "Reason for leaving", "text")],
+            "rows": [[x.employee_id.name, self._dept(x.employee_id), x.resignation_date,
+                      x.last_working_day, (x.reason or "").strip()] for x in exits],
+            "parameters": [("Basis", "Closed exits whose last working day falls in the 12 months ending To")],
+            "summary": [("Headcount as of To", headcount),
+                        ("Exits (12 months)", len(exits)),
+                        ("Attrition rate", "%.2f%%" % rate)],
+        }
+
+    @api.model
+    def _block_el_liability(self, company, date_from, date_to):
+        rows = self._el_liability_rows(company, date_to)
+        return {
+            "columns": [("emp", "Employee", "text"), ("dept", "Department", "text"),
+                        ("bal", "EL balance (days)", "dec"), ("basic", "Monthly basic", "money"),
+                        ("liab", "Encashment liability", "money")],
+            "rows": [[emp.name, self._dept(emp), bal, basic, liab]
+                     for emp, bal, basic, liab in rows],
+            "totals": {"liab": sum(r[3] for r in rows)} if rows else None,
+            "parameters": [("Basis", "Balance days x monthly basic / 26 (s79(11), as in F&F)")],
+        }
+
+    # ---------------------- rendering and download ----------------------
+    @api.model
+    def render_block(self, key, fmt_, date_from=None, date_to=None):
+        """-> (file_name, bytes, mime) for one dashboard block.
+
+        A flow block is labelled with the range it covers; a stock block
+        with the single date it is a snapshot of. The reference is
+        allocated before the file is built, because it is printed inside
+        it, and sealed with the SHA-256 of the bytes that leave.
+        """
+        self.check_access("create")
+        if key not in BLOCKS:
+            raise UserError(self.env._("Unknown dashboard block."))
+        if fmt_ not in MIME:
+            raise UserError(self.env._("Unsupported format."))
+        from odoo.addons.bpro_report_kit.tools.pdf import build_table_pdf
+        from odoo.addons.bpro_report_kit.tools.xlsx import build_table_xlsx
+
+        company = self.env.company
+        date_to = date_to or self._local_today()
+        date_from = date_from or date_to.replace(day=1)
+        if date_from > date_to:
+            raise UserError(self.env._("From is after To."))
+
+        title, method = BLOCKS[key]
+        dataset = getattr(self, method)(company, date_from, date_to)
+        rows = dataset["rows"]
+        is_flow = key in FLOW_KPIS
+        if is_flow:
+            subject = "%s to %s" % (date_from.strftime("%d-%b-%Y"), date_to.strftime("%d-%b-%Y"))
+            period = [("Period", subject)]
+        else:
+            subject = "As of %s" % date_to.strftime("%d-%b-%Y")
+            period = [("As of", date_to.strftime("%d-%b-%Y"))]
+        log, meta = self.env["bpro.report.log"].issue(
+            title, fmt_, "block", subject=subject,
+            parameters=[("Company", company.name)] + period + dataset["parameters"],
+            records=len(rows), res_model=self._name)
+        builder = build_table_pdf if fmt_ == "pdf" else build_table_xlsx
+        kwargs = {"totals": dataset.get("totals"), "summary": dataset.get("summary")}
+        if fmt_ == "pdf":
+            kwargs["logo_bytes"] = self._company_logo(company)
+        content = builder(meta, dataset["columns"], rows, **kwargs)
+        log.seal(content)
+        return meta.file_name, content, MIME[fmt_]
+
+    @api.model
+    def _company_logo(self, company):
+        if not company.logo:
+            return None
+        try:
+            return base64.b64decode(company.logo)
+        except (TypeError, ValueError, binascii.Error):
+            return None
+
+    def action_download_block(self):
+        """The card's Excel/PDF buttons. Carries today's From and To
+        through to the file, so the download matches what is on screen."""
+        self.ensure_one()
+        key = self.env.context.get("bpro_block")
+        fmt_ = self.env.context.get("bpro_fmt")
+        if key not in BLOCKS or fmt_ not in MIME:
+            raise UserError(self.env._("Unknown dashboard block."))
+        return {
+            "type": "ir.actions.act_url",
+            "url": "/bpro_hcm_dashboard/block/%s/%s?date_from=%s&date_to=%s" % (
+                key, fmt_, self.date_from, self.as_of_date),
+            "target": "self",
+        }
