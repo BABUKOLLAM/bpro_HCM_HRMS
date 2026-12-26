@@ -34,6 +34,24 @@
         }
     }
 
+    // Download buttons sit quietly under the figure and come forward on
+    // hover or keyboard focus - they must never compete with the number,
+    // but they must be reachable without a mouse.
+    .bpro_hcm_kpi_get {
+        opacity: 0.55;
+        transition: opacity 0.18s ease-out;
+
+        .btn {
+            border: 1px solid var(--border-color, rgba(0, 0, 0, 0.1));
+        }
+    }
+
+    .bpro_hcm_kpi:hover .bpro_hcm_kpi_get,
+    .bpro_hcm_kpi:focus-within .bpro_hcm_kpi_get,
+    .bpro_hcm_kpi_get:focus-within {
+        opacity: 1;
+    }
+
     .bpro_hcm_kpi_head {
         display: flex;
         align-items: center;
@@ -52,7 +70,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .bpro_hcm_dashboard .bpro_hcm_kpi {
+    .bpro_hcm_dashboard .bpro_hcm_kpi,
+    .bpro_hcm_dashboard .bpro_hcm_kpi_get {
         transition: none;
     }
 }
