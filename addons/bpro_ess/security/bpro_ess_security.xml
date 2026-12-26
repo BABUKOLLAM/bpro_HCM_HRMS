@@ -31,10 +31,14 @@
     </record>
 
     <record id="rule_payslip_line_payroll_user_all" model="ir.rule">
-        <field name="name">ESS Payslip Line: Payroll User Unrestricted</field>
+        <field name="name">ESS Payslip Line: Payroll User Own Company</field>
         <field name="model_id" ref="payroll.model_hr_payslip_line"/>
         <field name="groups" eval="[(4, ref('payroll.group_payroll_user'))]"/>
-        <field name="domain_force">[(1, '=', 1)]</field>
+        <!-- Not (1,'=',1): hr.payslip has a global company rule, but its
+             lines and worked days have none, so an unrestricted rule here
+             let a payroll officer of one client company read every other
+             company's salary components. Mirrors hr_payslip_rule_company. -->
+        <field name="domain_force">['|', ('slip_id.company_id', '=', False), ('slip_id.company_id', 'in', company_ids)]</field>
     </record>
 
     <record id="rule_payslip_worked_days_employee_own" model="ir.rule">
@@ -45,10 +49,10 @@
     </record>
 
     <record id="rule_payslip_worked_days_payroll_user_all" model="ir.rule">
-        <field name="name">ESS Payslip Worked Days: Payroll User Unrestricted</field>
+        <field name="name">ESS Payslip Worked Days: Payroll User Own Company</field>
         <field name="model_id" ref="payroll.model_hr_payslip_worked_days"/>
         <field name="groups" eval="[(4, ref('payroll.group_payroll_user'))]"/>
-        <field name="domain_force">[(1, '=', 1)]</field>
+        <field name="domain_force">['|', ('payslip_id.company_id', '=', False), ('payslip_id.company_id', 'in', company_ids)]</field>
     </record>
 
     <!-- Attendance exceptions: own, read-only (the ACL grants no write -
